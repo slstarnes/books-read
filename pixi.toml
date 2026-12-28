@@ -1,0 +1,23 @@
+[workspace]
+name = "books-read"
+version = "0.1.0"
+description = "Data visualization of books read"
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64", "win-64"]
+
+[dependencies]
+python = "3.12.*"
+beautifulsoup4 = "*"
+jupyterlab = "*"
+jupyterlab-git = "*"
+matplotlib = "*"
+numpy = "*"
+pandas = "*"
+pillow = "*"
+python-dotenv = "*"
+requests = "*"
+requests-cache = "*"
+seaborn = "*"
+
+[tasks]
+lab = "jupyter lab"

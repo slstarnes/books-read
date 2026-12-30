@@ -18,6 +18,7 @@ python-dotenv = "*"
 requests = "*"
 requests-cache = "*"
 seaborn = "*"
+tqdm = ">=4.70.2,<5"
 
 [tasks]
 lab = "jupyter lab"

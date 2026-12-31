@@ -19,6 +19,10 @@ requests = "*"
 requests-cache = "*"
 seaborn = "*"
 tqdm = ">=4.70.2,<5"
+ipywidgets = ">=8.1.9,<9"
+networkx = ">=3.2"
+scipy = ">=1.18.1,<2"
+scikit-learn = ">=1.10.0,<2"
 
 [tasks]
 lab = "jupyter lab"

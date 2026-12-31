@@ -3,7 +3,7 @@ import warnings
 from io import BytesIO
 from pathlib import Path
 import requests
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 import pandas as pd
 import math
 
@@ -133,6 +133,100 @@ def get_book_cover(isbn, output_dir="covers"):
         pass
 
     return None
+
+
+COVER_EDITIONS = {
+    "9798217197453": "9781399835015",  # Country People
+    "9780316601115": "9780316595643",  # If Anyone Builds It, Everyone Dies
+    "9780753518144": "9780876852637",  # Factotum
+    "9780316323703": "9780316575201" # Rebecca
+}
+
+
+def _load_row_covers(isbns, height):
+    if height <= 0:
+        raise ValueError("Height must be positive.")
+
+    images = []
+    for isbn in isbns:
+        key = re.sub(r"[^0-9Xx]", "", str(isbn)).upper()
+        path = get_book_cover(COVER_EDITIONS.get(key, key))
+        if path is None:
+            warnings.warn(f"Skipping missing cover for ISBN {isbn}", stacklevel=2)
+            continue
+        try:
+            with Image.open(path) as cover:
+                width = max(1, round(cover.width * height / cover.height))
+                images.append(cover.convert("RGB").resize((width, height), Image.Resampling.LANCZOS))
+        except OSError as exc:
+            warnings.warn(f"Skipping unreadable cover for ISBN {isbn}: {exc}", stacklevel=2)
+
+    if not images:
+        raise ValueError("No covers available for the supplied ISBNs.")
+
+    return images
+
+
+def _layout_row(images, spacing):
+    if spacing < 0:
+        raise ValueError("Spacing must be nonnegative.")
+    width = sum(image.width for image in images) + spacing * (len(images) - 1)
+    row = Image.new("RGBA", (width, images[0].height))
+    x = 0
+    for image in images:
+        row.paste(image, (x, 0))
+        x += image.width + spacing
+    return row
+
+
+def create_cover_row(isbns, output_path="top-books.png", *, height=540, spacing=36):
+    """Save a single transparent PNG and return the Pillow image."""
+    row = _layout_row(_load_row_covers(isbns, height), spacing)
+    row.save(output_path, format="PNG")
+    return row
+
+
+def create_cover_rows(isbns, rows=1, *, prefix=None, height=540, spacing=36, title=None):
+    """Save one JPEG with an optional centered title above the ordered covers."""
+    if not isinstance(rows, int) or rows < 1:
+        raise ValueError("rows must be a positive integer.")
+    images = _load_row_covers(isbns, height)
+    rows = min(rows, len(images))
+    per_row, extra = divmod(len(images), rows)
+    result = []
+    start = 0
+    for number in range(1, rows + 1):
+        stop = start + per_row + (1 if number <= extra else 0)
+        row = _layout_row(images[start:stop], spacing)
+        result.append(row)
+        start = stop
+
+    # Centering splits one extra gap between the left and right margins.
+    width = max(row.width for row in result) + spacing
+    header = 0
+    if title:
+        size = max(1, round(height * 0.13))
+        font_path = Path(__file__).parent / "fonts/CormorantGaramond/CormorantGaramond.ttf"
+        font = ImageFont.truetype(str(font_path), size)
+        font.set_variation_by_axes([700])
+        available = width * 0.92
+        if font.getlength(title) > available:
+            font = font.font_variant(size=max(1, int(size * available / font.getlength(title))))
+            font.set_variation_by_axes([700])
+        left, top, right, bottom = font.getbbox(title)
+        padding = round(height * 0.09)
+        header = bottom - top + 2 * padding
+    total_height = header + rows * height + (rows - 1) * spacing + spacing // 2
+    composite = Image.new("RGB", (width, total_height), fill_color)
+    if title:
+        ImageDraw.Draw(composite).text(
+            ((width - right - left) // 2, padding - top), title, font=font, fill="#243448"
+        )
+    for index, row in enumerate(result):
+        position = ((width - row.width) // 2, header + index * (height + spacing))
+        composite.paste(row, position, row.getchannel("A"))
+    composite.save(f"{prefix or 'cover_row'}.jpg", quality=95, subsampling=0)
+    return composite
 
 
 def download_file(url, output_path):

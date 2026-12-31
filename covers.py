@@ -1,3 +1,6 @@
+import re
+import warnings
+from io import BytesIO
 from pathlib import Path
 import requests
 from PIL import Image, ImageOps
@@ -10,6 +13,126 @@ override_images = {
 }
 output_size = (180, 270)
 modified_covers_output_folder = "modified_covers"
+
+# Use ISBN-10 so the same exclusion applies to both ISBN formats.
+AMAZON_COVER_EXCLUSIONS = {
+    "0525657320",  # The Art Thief (9780525657323) — Amazon returns a handwritten note.
+}
+
+
+# Verified Penguin Random House covers, keyed by the reading log's ISBN.
+# The right-hand ISBN may be a different edition of the same book.
+PRH_COVER_ISBNS = {
+    "9781955876117": "9780743273565",  # The Great Gatsby
+    "9781035056286": "9780385548533",  # London Falling
+    "9780063450455": "9780063450455",  # The Final Score
+    "9781529445367": "9781668200551",  # Lázár
+    "9780349725673": "9780385550505",  # Cool Machine
+    "9781836431480": "9781836431473",  # Fruit Fly
+    "9781399835015": "9781399835015",  # Country People
+    "9780316595643": "9780316595643",  # If Anyone Builds It, Everyone Dies
+    "9780802167194": "9780802167194",  # John of John
+    "9780593803523": "9780593803523",  # Dèy
+    "9781804271049": "9781804271049",  # Perfection
+}
+
+
+def _to_isbn10(isbn):
+    """Return the ISBN-10 for a normalized ISBN, or None if unavailable."""
+    if len(isbn) == 10:
+        body = isbn[:9]
+    elif len(isbn) == 13 and isbn.startswith("978"):
+        total = sum(int(d) * (1 if i % 2 == 0 else 3) for i, d in enumerate(isbn))
+        if total % 10:
+            return None
+        body = isbn[3:12]
+    else:
+        return None
+
+    total = sum(int(d) * weight for d, weight in zip(body, range(10, 1, -1)))
+    check = (-total) % 11
+    result = body + ("X" if check == 10 else str(check))
+    if len(isbn) == 10 and isbn != result:
+        return None
+    return result
+
+
+def get_book_cover(isbn, output_dir="covers"):
+    """Return a cached or downloaded JPEG path, or None if no cover is found."""
+    isbn = re.sub(r"[^0-9Xx]", "", str(isbn)).upper()
+
+    if not re.fullmatch(r"[0-9]{9}[0-9X]|[0-9]{13}", isbn):
+        return None
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    output_path = output_dir / f"{isbn}.jpg"
+
+    # Use cached image if available
+    if output_path.exists():
+        return output_path
+
+    def download_image(url):
+        try:
+            r = requests.get(url, timeout=15)
+            r.raise_for_status()
+
+            img = Image.open(BytesIO(r.content)).convert("RGB")
+
+            # Reject placeholder or tiny images
+            if img.width < 50 or img.height < 50:
+                return False
+
+            img.save(output_path, "JPEG", quality=95)
+            return True
+
+        except (requests.RequestException, OSError):
+            return False
+
+    if isbn in PRH_COVER_ISBNS:
+        if download_image(f"https://images.penguinrandomhouse.com/cover/{PRH_COVER_ISBNS[isbn]}"):
+            return output_path
+
+    isbn10 = _to_isbn10(isbn)
+    if isbn10 and isbn10 not in AMAZON_COVER_EXCLUSIONS:
+        url = f"https://images-na.ssl-images-amazon.com/images/P/{isbn10}.01.LZZZZZZZ.jpg"
+        if download_image(url):
+            return output_path
+
+    # Open Library
+    url = (
+        f"https://covers.openlibrary.org/b/isbn/"
+        f"{isbn}-L.jpg?default=false"
+    )
+
+    if download_image(url):
+        return output_path
+
+    # Google Books
+    try:
+        r = requests.get(
+            "https://www.googleapis.com/books/v1/volumes",
+            params={"q": f"isbn:{isbn}"},
+            timeout=15
+        )
+        r.raise_for_status()
+
+        for item in r.json().get("items", []):
+            links = item.get("volumeInfo", {}).get("imageLinks", {})
+
+            for size in ["extraLarge", "large", "medium",
+                         "small", "thumbnail", "smallThumbnail"]:
+                if size in links:
+                    url = links[size].replace("http:", "https:", 1)
+
+                    if download_image(url):
+                        return output_path
+
+    except requests.RequestException:
+        pass
+
+    return None
 
 
 def download_file(url, output_path):
@@ -126,22 +249,20 @@ def create_composite(name: str, files_images: list, cols: int):
 
 
 def create_composite_images(image_files, variant_name="", column_set=range(4, 10)):
-    fill_color = "#EAEAEA"  # matches lstarnes.com background
+    """Use only the supplied images, in order, skipping missing files."""
+    available = []
+    for index, image in enumerate(image_files, start=1):
+        if not isinstance(image, Image.Image) and (pd.isna(image) or not Path(image).is_file()):
+            warnings.warn(f"Skipping missing cover at position {index}: {image}", stacklevel=2)
+            continue
+        available.append(image)
+    if not available:
+        return
+
     for c in column_set:
-        create_composite(f"composite-{c}c{variant_name}.png", image_files, c)
-        blanks_needed = c * math.ceil(len(image_files) / c) - len(image_files)
-        [f.unlink() for f in Path(modified_covers_output_folder).glob("*_blank.jpg")]
-        for ix in range(len(image_files), len(image_files) + blanks_needed):
-            Image.new("RGB", output_size, color=(fill_color)).save(
-                Path(modified_covers_output_folder) / f"cover_{ix:02d}_blank.jpg"
-            )
-        image_files_plus_filled = image_files + list(
-            Path(modified_covers_output_folder).glob("*_blank.jpg")
-        )
-        create_composite(
-            f"composite-filled-{c}c{variant_name}.png", image_files_plus_filled, c
-        )
-        [f.unlink() for f in Path(modified_covers_output_folder).glob("*_blank.jpg")]
+        create_composite(f"composite-{c}c{variant_name}.png", available, c)
+        blanks = [Image.new("RGB", output_size, fill_color) for _ in range(-len(available) % c)]
+        create_composite(f"composite-filled-{c}c{variant_name}.png", available + blanks, c)
 
 
 # covers = download_images(book_titles, book_isbns)
